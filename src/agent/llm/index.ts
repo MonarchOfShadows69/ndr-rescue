@@ -1,0 +1,140 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import type { Config } from '../../config.ts';
+import { readingJsonSchema, type LlmProvider } from './types.ts';
+
+/** USD per million tokens, list prices as of December 2026. Set LLM_PRICE_* for any other model. */
+const CLAUDE_PRICES: Record<string, [input: number, output: number]> = {
+  'claude-opus-5-6': [4, 20],
+  'claude-sonnet-5-6': [2, 10],
+  'claude-haiku-5-5': [0.1, 0.5],
+};
+const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-6';
+const MAX_OUTPUT_TOKENS = 2000;
+
+/** SDKs are loaded only for the provider in use. */
+export async function createProvider(config: Config): Promise<LlmProvider | null> {
+  const { llmProvider: name, llmModel } = config;
+  if (name === 'none') return null;
+  if ((name === 'openai' || name === 'gemini') && !llmModel) throw new Error(`Set LLM_MODEL when LLM_PROVIDER=${name}`);
+  const model = llmModel || DEFAULT_CLAUDE_MODEL;
+  const [priceIn, priceOut] = config.llmPriceIn || config.llmPriceOut ? [config.llmPriceIn, config.llmPriceOut] : (CLAUDE_PRICES[model] ?? [0, 0]);
+  const cost = (input: number, output: number) => (input * priceIn + output * priceOut) / 1e6;
+
+  if (name === 'claude') return claude(model, cost);
+  if (name === 'openai') return openai(model, cost);
+  if (name === 'gemini') return gemini(model, cost);
+  if (spawnSync('claude', ['--version']).status !== 0) throw new Error('LLM_PROVIDER=claude-code needs the Claude Code CLI, which is not in the Docker image. Use claude, openai, gemini or none.');
+  return claudeCode(model);
+}
+
+type Cost = (inputTokens: number, outputTokens: number) => number;
+
+async function claude(model: string, cost: Cost): Promise<LlmProvider> {
+  const { default: Anthropic } = await import('@anthropic-ai/sdk');
+  const client = new Anthropic({ maxRetries: 1 });
+  return {
+    name: 'claude',
+    model,
+    async read(system, message, signal) {
+      const res = await client.messages.create(
+        {
+          model,
+          max_tokens: MAX_OUTPUT_TOKENS,
+          system,
+          messages: [{ role: 'user', content: message }],
+          output_config: { effort: 'low', format: { type: 'json_schema', schema: readingJsonSchema } },
+        },
+        { signal },
+      );
+      if (res.stop_reason !== 'end_turn') throw new Error(`no usable output: ${res.stop_reason}`);
+      const text = res.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+      const { input_tokens, output_tokens } = res.usage;
+      return { output: JSON.parse(text), inputTokens: input_tokens, outputTokens: output_tokens, costUsd: cost(input_tokens, output_tokens) };
+    },
+  };
+}
+
+async function openai(model: string, cost: Cost): Promise<LlmProvider> {
+  const { default: OpenAI } = await import('openai');
+  const client = new OpenAI({ maxRetries: 1 });
+  return {
+    name: 'openai',
+    model,
+    async read(system, message, signal) {
+      const res = await client.chat.completions.create(
+        {
+          model,
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: message },
+          ],
+          response_format: { type: 'json_schema', json_schema: { name: 'reading', strict: true, schema: readingJsonSchema as unknown as Record<string, unknown> } },
+        },
+        { signal },
+      );
+      const input = res.usage?.prompt_tokens ?? 0;
+      const output = res.usage?.completion_tokens ?? 0;
+      return { output: JSON.parse(res.choices[0]?.message.content ?? ''), inputTokens: input, outputTokens: output, costUsd: cost(input, output) };
+    },
+  };
+}
+
+async function gemini(model: string, cost: Cost): Promise<LlmProvider> {
+  const { GoogleGenAI } = await import('@google/genai');
+  const client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+  return {
+    name: 'gemini',
+    model,
+    async read(system, message, signal) {
+      const res = await client.models.generateContent({
+        model,
+        contents: message,
+        config: { systemInstruction: system, responseMimeType: 'application/json', responseJsonSchema: readingJsonSchema, abortSignal: signal },
+      });
+      const input = res.usageMetadata?.promptTokenCount ?? 0;
+      const output = (res.usageMetadata?.candidatesTokenCount ?? 0) + (res.usageMetadata?.thoughtsTokenCount ?? 0);
+      return { output: JSON.parse(res.text ?? ''), inputTokens: input, outputTokens: output, costUsd: cost(input, output) };
+    },
+  };
+}
+
+/**
+ * Local development without an API key: asks the Claude Code CLI you are signed in to.
+ * For your own machine only. A deployed app that serves other people needs an API key.
+ */
+function claudeCode(model: string): LlmProvider {
+  return {
+    name: 'claude-code',
+    model,
+    read(system, message, signal) {
+      const args = [
+        '-p', '--restricted', '--strict-mcp-config', '--tools', '', '--no-session-persistence', '--disable-slash-commands',
+        '--effort', 'low', '--model', model, '--system-prompt', system, '--output-format', 'json', '--json-schema', JSON.stringify(readingJsonSchema),
+      ];
+      return new Promise((resolve, reject) => {
+        const child = spawn('claude', args, { cwd: tmpdir(), signal, stdio: ['pipe', 'pipe', 'ignore'] });
+        let stdout = '';
+        child.stdout.on('data', (chunk) => (stdout += chunk));
+        child.on('error', reject);
+        child.on('close', (code) => {
+          try {
+            const res = JSON.parse(stdout);
+            if (code !== 0 || res.is_error || !res.structured_output) throw new Error(`claude exited with ${code}: ${res.subtype ?? 'no output'}`);
+            const u = res.usage;
+            resolve({
+              output: res.structured_output,
+              inputTokens: u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens,
+              outputTokens: u.output_tokens,
+              costUsd: res.total_cost_usd,
+            });
+          } catch (e) {
+            reject(e);
+          }
+        });
+        child.stdin.on('error', () => {});
+        child.stdin.end(message);
+      });
+    },
+  };
+}

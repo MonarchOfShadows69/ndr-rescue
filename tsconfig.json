@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "target": "ES2024", "module": "NodeNext", "moduleResolution": "NodeNext",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"], "jsx": "react-jsx", "types": ["node"],
+    "strict": true, "noEmit": true, "skipLibCheck": true,
+    "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "verbatimModuleSyntax": true,
+    "noUnusedLocals": true, "noFallthroughCasesInSwitch": true, "resolveJsonModule": true
+  },
+  "include": ["src", "test", "eval", "web/src"]
+}

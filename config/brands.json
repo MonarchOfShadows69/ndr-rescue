@@ -1,0 +1,11 @@
+{
+  "default": {
+    "tone": "friendly",
+    "languages": ["en", "hinglish", "hi", "ta"],
+    "allowedActions": ["reattempt", "address", "prepaid", "rto"],
+    "opsContact": "help@dellivery.example"
+  },
+  "Mamaearth": { "tone": "formal" },
+  "Lenskart Lite": { "allowedActions": ["reattempt", "address", "rto"] },
+  "Bombay Shaving Co": { "languages": ["en", "hinglish", "hi"] }
+}
