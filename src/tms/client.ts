@@ -1,5 +1,9 @@
+import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import type { Action, NdrEvent, Shipment } from '../types.ts';
 import { RateLimiter, type Priority } from './limiter.ts';
+
+// Node gives each address 250 ms to connect, which is too little on a slow network.
+setDefaultAutoSelectFamilyAttemptTimeout(2000);
 
 /** The TMS understood the request and said no (4xx). Nothing was changed. */
 export class TmsRejected extends Error {

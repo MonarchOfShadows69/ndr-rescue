@@ -1,15 +1,19 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import type { Config } from '../../config.ts';
+import type Anthropic from '@anthropic-ai/sdk';
 import { readingJsonSchema, type LlmProvider } from './types.ts';
 
 /** USD per million tokens, list prices as of December 2026. Set LLM_PRICE_* for any other model. */
 const CLAUDE_PRICES: Record<string, [input: number, output: number]> = {
   'claude-opus-5-6': [4, 20],
+  'claude-opus-5-5': [4, 20],
   'claude-sonnet-5-6': [2, 10],
   'claude-haiku-5-5': [0.1, 0.5],
 };
 const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-6';
+/** Bedrock refuses Opus 5.6 until the AWS account turns on 30-day retention of prompts. Opus 5.5 does not need it. */
+const DEFAULT_BEDROCK_MODEL = 'global.anthropic.claude-opus-5-5';
 const MAX_OUTPUT_TOKENS = 2000;
 
 /** SDKs are loaded only for the provider in use. */
@@ -17,24 +21,30 @@ export async function createProvider(config: Config): Promise<LlmProvider | null
   const { llmProvider: name, llmModel } = config;
   if (name === 'none') return null;
   if ((name === 'openai' || name === 'gemini') && !llmModel) throw new Error(`Set LLM_MODEL when LLM_PROVIDER=${name}`);
-  const model = llmModel || DEFAULT_CLAUDE_MODEL;
-  const [priceIn, priceOut] = config.llmPriceIn || config.llmPriceOut ? [config.llmPriceIn, config.llmPriceOut] : (CLAUDE_PRICES[model] ?? [0, 0]);
+  const model = llmModel || (name === 'bedrock' ? DEFAULT_BEDROCK_MODEL : DEFAULT_CLAUDE_MODEL);
+  const [priceIn, priceOut] = config.llmPriceIn || config.llmPriceOut ? [config.llmPriceIn, config.llmPriceOut] : (CLAUDE_PRICES[model.replace(/^global\.anthropic\./, '')] ?? [0, 0]);
   const cost = (input: number, output: number) => (input * priceIn + output * priceOut) / 1e6;
 
-  if (name === 'claude') return claude(model, cost);
+  if (name === 'claude') {
+    const { default: Client } = await import('@anthropic-ai/sdk');
+    return claude(name, new Client({ maxRetries: 1 }), model, cost);
+  }
+  if (name === 'bedrock') {
+    // Signs in with the server's IAM role, or any other AWS credentials it finds. Region: AWS_REGION.
+    const { default: Client } = await import('@anthropic-ai/bedrock-sdk');
+    return claude(name, new Client({ maxRetries: 1 }), model, cost);
+  }
   if (name === 'openai') return openai(model, cost);
   if (name === 'gemini') return gemini(model, cost);
-  if (spawnSync('claude', ['--version']).status !== 0) throw new Error('LLM_PROVIDER=claude-code needs the Claude Code CLI, which is not in the Docker image. Use claude, openai, gemini or none.');
+  if (spawnSync('claude', ['--version']).status !== 0) throw new Error('LLM_PROVIDER=claude-code needs the Claude Code CLI, which is not in the Docker image. Use claude, bedrock, openai, gemini or none.');
   return claudeCode(model);
 }
 
 type Cost = (inputTokens: number, outputTokens: number) => number;
 
-async function claude(model: string, cost: Cost): Promise<LlmProvider> {
-  const { default: Anthropic } = await import('@anthropic-ai/sdk');
-  const client = new Anthropic({ maxRetries: 1 });
+function claude(name: string, client: { messages: Pick<Anthropic['messages'], 'create'> }, model: string, cost: Cost): LlmProvider {
   return {
-    name: 'claude',
+    name,
     model,
     async read(system, message, signal) {
       const res = await client.messages.create(

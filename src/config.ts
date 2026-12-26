@@ -7,7 +7,7 @@ const num = (name: string, fallback: number) => {
   return env[name] && Number.isFinite(n) ? n : fallback;
 };
 
-export const LLM_PROVIDERS = ['none', 'claude', 'openai', 'gemini', 'claude-code'] as const;
+export const LLM_PROVIDERS = ['none', 'claude', 'bedrock', 'openai', 'gemini', 'claude-code'] as const;
 export type LlmProviderName = (typeof LLM_PROVIDERS)[number];
 
 function llmProvider(): LlmProviderName {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sets up a fresh Ubuntu 24.04 server as a public demo on sandbox data, with HTTPS and no domain needed.
+# Sets up a fresh Ubuntu server (24.04 or 26.04) as a public demo on sandbox data, with HTTPS and no domain needed.
 # It installs itself as a boot service, so a reboot deploys the latest main. Run as root:
 #   deploy/server.sh <public IPv4 address>
 set -euo pipefail

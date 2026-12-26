@@ -17,6 +17,7 @@
     "eval:live": "node --env-file-if-exists=.env eval/live.ts"
   },
   "dependencies": {
+    "@anthropic-ai/bedrock-sdk": "^1.4.2",
     "@anthropic-ai/sdk": "^1.25.0",
     "@fastify/static": "^11.0.0",
     "@google/genai": "^3.12.0",

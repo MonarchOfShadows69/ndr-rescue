@@ -2,6 +2,8 @@
 
 A chat agent for failed deliveries. It picks up NDR events from Dellivery's TMS, talks to the customer in English, Hinglish, Hindi or Tamil, fixes what can be fixed, and writes the result back. The ops desk watches every conversation and can take over.
 
+**Live demo: https://13-202-107-208.sslip.io** (sandbox data, the login page fills in the test login). Press **Try as a customer** to start.
+
 - [Discovery note](docs/discovery.md): users, scope, metrics, risks
 - [Architecture](ARCHITECTURE.md): diagram, data model, trade-offs
 
@@ -22,12 +24,24 @@ APP_BIND=127.0.0.1 docker compose --profile https up -d --build
 
 Data is in the `data` volume and survives updates.
 
+### The live demo server
+
+The demo runs on one AWS EC2 `t3.small` with Ubuntu 26.04, 20 GB of disk and only ports 80 and 443 open. [`deploy/server.sh`](deploy/server.sh) does the whole setup:
+
+```sh
+git clone https://github.com/MonarchOfShadows69/ndr-rescue.git /opt/ndr-rescue
+/opt/ndr-rescue/deploy/server.sh <public IPv4 address>     # as root
+```
+
+It creates the secrets on the server, gets an HTTPS certificate for an `sslip.io` hostname, and turns on the test hooks and the demo login. **Rebooting the server deploys the latest `main`.** Use it for sandbox data only.
+
 ### Choose an LLM, or none
 
 | `LLM_PROVIDER` | Needs | Notes |
 |---|---|---|
 | `none` | nothing | Rules only |
 | `claude` | `ANTHROPIC_API_KEY` | Uses `claude-opus-5-6` unless `LLM_MODEL` is set |
+| `bedrock` | An AWS server with a role that may call Claude on Bedrock, `AWS_REGION` | No key. Uses `global.anthropic.claude-opus-5-5` unless `LLM_MODEL` is set |
 | `openai` | `OPENAI_API_KEY`, `LLM_MODEL` | |
 | `gemini` | `GEMINI_API_KEY`, `LLM_MODEL` | |
 | `claude-code` | Claude Code CLI, logged in | No key. For development on your own machine, not in Docker |
@@ -73,7 +87,7 @@ After STOP, and while a person has the chat, `messages` is empty.
 The rules were written with the samples in view, so 100% says little about new customers. **Expect about 90%.** The last two rows are first-run scores, before we fixed what they found. Both sets pass now, which makes them regression tests and no longer a fair measure. We wrote them ourselves; real pilot chats are the real test.
 
 - The samples also score 100% with 20% server errors and 30% lost write answers (`npm run eval -- --flaky`), with no double booking.
-- `npm run eval:live -- https://your-app` plays 12 customers against a running deployment and checks the real sandbox.
+- `npm run eval:live -- https://your-app` plays 12 customers against a running deployment and checks the real sandbox. The live demo passes 12 of 12 with rules only.
 - **LLM cost:** ₹0.27 per rescued shipment on the harder set, at ₹90 per dollar. WhatsApp fees are not included; set `MESSAGE_COST_INR`.
 
 ## Feature status
@@ -93,7 +107,7 @@ The rules were written with the samples in view, so 100% says little about new c
 | Bonus: voice call for customers who do not reply | Not built |
 | Real WhatsApp sending | Not built, the web chat stands in |
 
-OpenAI and Gemini are written against their official SDKs but have not been run with a real key. The `claude` API provider has not either; the same prompt and schema were tested through `claude-code`.
+OpenAI, Gemini and Bedrock are written against their official SDKs but have not been run with a real key. The `claude` API provider has not either; the same prompt and schema were tested through `claude-code`.
 
 ## AI usage log
 

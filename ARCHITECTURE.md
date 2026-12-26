@@ -84,6 +84,7 @@ When every retry goes unanswered, the shipment is read to see if the write went 
 | Built-in `node:sqlite` | No native module to compile. | Node still marks it experimental. |
 | Polling first, webhook as a hint | The webhook drops events and is not signed, so its content is only used to know which shipment to read. | Up to a minute of delay. |
 | Quota ceilings for background work | Polling and outreach may fill only 60% of a minute, so a waiting customer still gets through. | A full sync of 2,000 NDRs takes about 3 minutes, and outreach is slower meanwhile. |
+| The demo server pulls `main` when it boots | No SSH and no deploy keys on the server. | A bad push reaches the demo at the next reboot. The image build runs the tests first, and if they fail the old version keeps running. |
 | One shared desk login | Enough for a pilot. | The timeline cannot say which agent acted. Next: Dellivery's SSO. |
 
 TMS keys are stored unencrypted in the SQLite file, so protect the volume.

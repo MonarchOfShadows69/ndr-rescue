@@ -19,7 +19,7 @@ interface Shipment {
   timeline?: { at: string; event: string; detail: string }[];
 }
 
-const words = (code: string) => code.charAt(0) + code.slice(1).toLowerCase().replaceAll('_', ' ').replace(/\b(tms|ndr|rto|cod)\b/gi, (w) => w.toUpperCase());
+const words = (code: string) => (code.charAt(0) + code.slice(1).toLowerCase().replaceAll('_', ' ')).replace(/\b(tms|ndr|rto|cod)\b/gi, (w) => w.toUpperCase());
 
 export function Conversation({ id, version, onClose }: { id: string; version: number; onClose: () => void }) {
   const { data, error, reload } = useLoad<Detail>(`/api/ops/conversations/${id}`);
