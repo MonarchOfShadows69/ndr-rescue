@@ -7,7 +7,7 @@ const num = (name: string, fallback: number) => {
   return env[name] && Number.isFinite(n) ? n : fallback;
 };
 
-export const LLM_PROVIDERS = ['none', 'claude', 'bedrock', 'openai', 'gemini', 'claude-code'] as const;
+export const LLM_PROVIDERS = ['none', 'claude', 'bedrock', 'openrouter', 'openai', 'gemini', 'claude-code'] as const;
 export type LlmProviderName = (typeof LLM_PROVIDERS)[number];
 
 function llmProvider(): LlmProviderName {
@@ -42,7 +42,7 @@ export const config = {
 
   llmProvider: llmProvider(),
   llmModel: env.LLM_MODEL || '',
-  llmTimeoutMs: num('LLM_TIMEOUT_MS', 12_000),
+  llmTimeoutMs: num('LLM_TIMEOUT_MS', 6_000),
   llmDailyBudgetUsd: num('LLM_DAILY_BUDGET_USD', 2),
   llmPriceIn: num('LLM_PRICE_IN_PER_MTOK', 0),
   llmPriceOut: num('LLM_PRICE_OUT_PER_MTOK', 0),

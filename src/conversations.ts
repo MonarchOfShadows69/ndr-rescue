@@ -4,7 +4,9 @@ import {
   decide, itemName, newState, openingReplies, report,
   type ActionResult, type AgentState, type Decision, type EngineContext,
 } from './agent/engine.ts';
+import { Breaker } from './agent/llm/breaker.ts';
 import type { LlmProvider } from './agent/llm/types.ts';
+import { questionIn, quickReplies } from './agent/quick-replies.ts';
 import { render, say, type Reply } from './agent/replies.ts';
 import { readWithRules } from './agent/rules.ts';
 import { understand, type LlmGate } from './agent/understand.ts';
@@ -19,6 +21,7 @@ import { Writeback, type DEADLINES } from './writeback.ts';
 export type Source = ConversationRow['source'];
 export class NotFound extends Error {}
 export class NotAllowed extends Error {}
+export class TooMany extends Error {}
 
 const LANGS: Lang[] = ['en', 'hinglish', 'hi', 'ta'];
 /** Best outcome first: this is the one shown for a conversation that has several. */
@@ -26,6 +29,10 @@ const OUTCOME_ORDER: ActionType[] = ['opt_out', 'rto', 'reattempt', 'address', '
 
 /** Longer than any reply takes, TMS retries included. */
 const UNANSWERED_AFTER_MINUTES = 3;
+/** Messages of one customer that may wait for an answer at once. */
+const MAX_WAITING_MESSAGES = 8;
+/** So that nobody can spend the whole day's LLM budget in one chat. */
+const MAX_LLM_CALLS_PER_CHAT = 15;
 
 interface Deps {
   db: Db;
@@ -49,6 +56,8 @@ export class Conversations {
   private clients = new Map<string, TmsClient>();
   private locks = new Map<string, Promise<unknown>>();
   private pincodes = new Map<string, boolean>();
+  private waiting = new Map<string, number>();
+  private breaker: Breaker;
 
   constructor(deps: Deps) {
     this.deps = deps;
@@ -57,6 +66,7 @@ export class Conversations {
     this.llm = deps.llm;
     this.now = deps.now ?? (() => new Date());
     this.writeback = new Writeback(deps.db, this.now, deps.deadlines);
+    this.breaker = new Breaker(() => this.now().getTime());
   }
 
   // ---- tenants -------------------------------------------------------------------------------
@@ -145,12 +155,21 @@ export class Conversations {
   // ---- customer messages ---------------------------------------------------------------------
 
   /** Handles one customer message completely, including TMS writes, and returns the agent's replies. */
-  receive(id: string, text: string): Promise<string[]> {
+  receive(id: string, text: string, clientId: string | null = null): Promise<string[]> {
+    // The browser sends again when it did not hear back. The first copy is already being answered.
+    if (clientId && this.db.get('SELECT 1 FROM messages WHERE conversation_id = ? AND client_id = ?', id, clientId)) return Promise.resolve([]);
+    const waiting = this.waiting.get(id) ?? 0;
+    if (waiting >= MAX_WAITING_MESSAGES) throw new TooMany('Too many messages at once. Please wait for the reply.');
+    this.waiting.set(id, waiting + 1);
+
+    // Saved before its turn comes, so that it is on screen at once and survives a restart.
+    this.addMessage(id, 'customer', text, clientId);
+    this.db.update('conversations', id, { last_in_at: this.now().toISOString() });
+    this.changed(id);
     return this.locked(id, async () => {
-      const before = this.messages(id).at(-1)?.id ?? 0;
-      this.addMessage(id, 'customer', text);
+      const before = this.messages(id).at(-1)!.id;
+      // Again, because the answer to an earlier message may have gone out since.
       this.db.update('conversations', id, { last_in_at: this.now().toISOString() });
-      this.changed(id);
 
       const conv = this.get(id);
       const state = JSON.parse(conv.state) as AgentState;
@@ -163,9 +182,21 @@ export class Conversations {
       } else {
         await this.answer(conv, state, text);
       }
-      this.changed(id);
       return this.messages(id).filter((m) => m.id > before && m.author === 'agent').map((m) => m.text);
+    }).finally(() => {
+      const left = this.waiting.get(id)! - 1;
+      if (left > 0) this.waiting.set(id, left);
+      else this.waiting.delete(id);
+      this.changed(id);
     });
+  }
+
+  /** What the customer's chat page shows besides the messages. */
+  chatState(conv: ConversationRow): { typing: boolean; quickReplies: string[] } {
+    const agentAnswers = conv.status !== 'opted_out' && !conv.human_active;
+    const typing = agentAnswers && this.waiting.has(conv.id);
+    const canTap = agentAnswers && !typing && !conv.needs_human && ['active', 'resolved'].includes(conv.status);
+    return { typing, quickReplies: canTap ? quickReplies(JSON.parse(conv.state), this.context(conv, null)) : [] };
   }
 
   private async answer(conv: ConversationRow, state: AgentState, text: string) {
@@ -383,11 +414,16 @@ export class Conversations {
     return {
       provider: this.llm,
       timeoutMs: this.config.llmTimeoutMs,
-      hasBudget: () => {
+      available: () => {
+        if (!this.breaker.closed) return false;
+        const inChat = this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM llm_calls WHERE conversation_id = ?', conversationId)!.n;
+        if (inChat >= MAX_LLM_CALLS_PER_CHAT) return false;
         const spent = this.db.get<{ usd: number | null }>('SELECT SUM(cost_usd) AS usd FROM llm_calls WHERE at >= ?', this.now().toISOString().slice(0, 10));
         return (spent?.usd ?? 0) < this.config.llmDailyBudgetUsd;
       },
-      onCall: ({ ok, ms, prompt, result }) => {
+      onCall: ({ ok, ms, prompt, result, error }) => {
+        if (ok) this.breaker.succeeded();
+        else this.breaker.failed(error);
         this.db.insert('llm_calls', {
           conversation_id: conversationId, at: this.now().toISOString(), provider: this.llm!.name, model: this.llm!.model, ok: ok ? 1 : 0, ms,
           input_tokens: result?.inputTokens ?? 0, output_tokens: result?.outputTokens ?? 0, cost_usd: result?.costUsd ?? 0, prompt,
@@ -398,6 +434,10 @@ export class Conversations {
 
   private sendReplies(id: string, replies: Reply[]) {
     if (replies.length === 0) return;
+    if (replies[0]!.key !== 'reminder') {
+      const state: AgentState = { ...JSON.parse(this.get(id).state), question: questionIn(replies) };
+      this.db.update('conversations', id, { state: JSON.stringify(state) });
+    }
     this.send(id, 'agent', render(replies, this.get(id).lang as Lang));
   }
 
@@ -408,8 +448,8 @@ export class Conversations {
     this.addMessage(id, author, text);
     this.db.update('conversations', id, { last_out_at: this.now().toISOString() });
   }
-  private addMessage(id: string, author: MessageRow['author'], text: string) {
-    this.db.insert('messages', { conversation_id: id, at: this.now().toISOString(), author, text });
+  private addMessage(id: string, author: MessageRow['author'], text: string, clientId: string | null = null) {
+    this.db.insert('messages', { conversation_id: id, at: this.now().toISOString(), author, text, client_id: clientId });
   }
   private event(id: string, kind: string, detail: string) {
     this.db.insert('events', { conversation_id: id, at: this.now().toISOString(), kind, detail });

@@ -6,7 +6,7 @@ import Fastify, { LogController } from 'fastify';
 import { ZodError, z } from 'zod';
 import { createAuth } from './auth.ts';
 import type { Config } from './config.ts';
-import { NotAllowed, NotFound, type Conversations } from './conversations.ts';
+import { NotAllowed, NotFound, TooMany, type Conversations } from './conversations.ts';
 import type { Db } from './db.ts';
 import { chatRoutes } from './routes/chat.ts';
 import { evalRoutes } from './routes/eval.ts';
@@ -26,6 +26,7 @@ export function buildApp(deps: { config: Config; db: Db; conversations: Conversa
     const send = (code: number, message: string) => reply.code(code).send({ error: message });
     if (error instanceof ZodError) return send(400, error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
     if (error instanceof NotFound) return send(404, error.message);
+    if (error instanceof TooMany) return send(429, error.message);
     if (error instanceof NotAllowed) return send(409, error.message);
     if (error instanceof TmsRejected) return send(error.status === 401 || error.status === 403 ? 401 : error.status === 404 ? 404 : 422, `TMS: ${error.message}`);
     if (error instanceof TmsUnavailable) return send(503, 'The TMS is not answering. Please try again.');
@@ -60,7 +61,13 @@ export function buildApp(deps: { config: Config; db: Db; conversations: Conversa
   app.register(async (scoped) => opsRoutes(scoped, { conversations, db, config, auth }), { prefix: '/api/ops' });
 
   const web = fileURLToPath(new URL('../web/dist', import.meta.url));
-  if (existsSync(web)) app.register(fastifyStatic, { root: web });
+  if (existsSync(web)) app.register(fastifyStatic, {
+      root: web,
+      preCompressed: true,
+      cacheControl: false,
+      // Built files have a hash in their name, so they never change. The page itself must be checked each time.
+      setHeaders: (reply, path) => void reply.header('cache-control', path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache'),
+    });
   app.setNotFoundHandler((request, reply) => {
     // Pages are routed in the browser: /, /chat/:token.
     if (request.method === 'GET' && !request.url.startsWith('/api/') && existsSync(web)) return reply.sendFile('index.html');

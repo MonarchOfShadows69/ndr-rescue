@@ -20,7 +20,7 @@ const MAX_OUTPUT_TOKENS = 2000;
 export async function createProvider(config: Config): Promise<LlmProvider | null> {
   const { llmProvider: name, llmModel } = config;
   if (name === 'none') return null;
-  if ((name === 'openai' || name === 'gemini') && !llmModel) throw new Error(`Set LLM_MODEL when LLM_PROVIDER=${name}`);
+  if ((name === 'openai' || name === 'gemini' || name === 'openrouter') && !llmModel) throw new Error(`Set LLM_MODEL when LLM_PROVIDER=${name}`);
   const model = llmModel || (name === 'bedrock' ? DEFAULT_BEDROCK_MODEL : DEFAULT_CLAUDE_MODEL);
   const [priceIn, priceOut] = config.llmPriceIn || config.llmPriceOut ? [config.llmPriceIn, config.llmPriceOut] : (CLAUDE_PRICES[model.replace(/^global\.anthropic\./, '')] ?? [0, 0]);
   const cost = (input: number, output: number) => (input * priceIn + output * priceOut) / 1e6;
@@ -34,9 +34,10 @@ export async function createProvider(config: Config): Promise<LlmProvider | null
     const { default: Client } = await import('@anthropic-ai/bedrock-sdk');
     return claude(name, new Client({ maxRetries: 1 }), model, cost);
   }
+  if (name === 'openrouter') return openrouter(model, cost);
   if (name === 'openai') return openai(model, cost);
   if (name === 'gemini') return gemini(model, cost);
-  if (spawnSync('claude', ['--version']).status !== 0) throw new Error('LLM_PROVIDER=claude-code needs the Claude Code CLI, which is not in the Docker image. Use claude, bedrock, openai, gemini or none.');
+  if (spawnSync('claude', ['--version']).status !== 0) throw new Error('LLM_PROVIDER=claude-code needs the Claude Code CLI, which is not in the Docker image. Use claude, bedrock, openrouter, openai, gemini or none.');
   return claudeCode(model);
 }
 
@@ -86,6 +87,38 @@ async function openai(model: string, cost: Cost): Promise<LlmProvider> {
       const input = res.usage?.prompt_tokens ?? 0;
       const output = res.usage?.completion_tokens ?? 0;
       return { output: JSON.parse(res.choices[0]?.message.content ?? ''), inputTokens: input, outputTokens: output, costUsd: cost(input, output) };
+    },
+  };
+}
+
+/** One key for many vendors. OpenRouter speaks the OpenAI protocol and reports what each call really cost. */
+async function openrouter(model: string, cost: Cost): Promise<LlmProvider> {
+  if (!process.env.OPENROUTER_API_KEY) throw new Error('LLM_PROVIDER=openrouter needs OPENROUTER_API_KEY');
+  const { default: OpenAI } = await import('openai');
+  // No retries: a customer is waiting, and a retry waits 10 s or more when the limit is hit. The rules answer instead.
+  const client = new OpenAI({ baseURL: 'https://openrouter.ai/api/v1', apiKey: process.env.OPENROUTER_API_KEY, maxRetries: 0 });
+  return {
+    name: 'openrouter',
+    model,
+    async read(system, message, signal) {
+      const body = {
+        model,
+        // OpenRouter reserves credit for all of these before it answers, so a small balance needs a small number.
+        max_tokens: 700,
+        messages: [
+          { role: 'system' as const, content: system },
+          { role: 'user' as const, content: message },
+        ],
+        response_format: { type: 'json_schema' as const, json_schema: { name: 'reading', strict: true, schema: readingJsonSchema as unknown as Record<string, unknown> } },
+        // OpenRouter's own options: think little, use the quickest host, and only hosts that keep no data for training.
+        reasoning: { effort: 'low' },
+        provider: { require_parameters: true, data_collection: 'deny', sort: 'latency' },
+      };
+      const res = await client.chat.completions.create(body, { signal });
+      const usage = res.usage as { prompt_tokens: number; completion_tokens: number; cost?: number } | undefined;
+      const input = usage?.prompt_tokens ?? 0;
+      const output = usage?.completion_tokens ?? 0;
+      return { output: JSON.parse(res.choices?.[0]?.message.content ?? ''), inputTokens: input, outputTokens: output, costUsd: usage?.cost ?? cost(input, output) };
     },
   };
 }

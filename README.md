@@ -41,10 +41,20 @@ It creates the secrets on the server, gets an HTTPS certificate for an `sslip.io
 |---|---|---|
 | `none` | nothing | Rules only |
 | `claude` | `ANTHROPIC_API_KEY` | Uses `claude-opus-5-6` unless `LLM_MODEL` is set |
+| `openrouter` | `OPENROUTER_API_KEY`, `LLM_MODEL` | One key for many vendors. We use `anthropic/claude-haiku-5.5`. The account needs credits |
 | `bedrock` | An AWS server with a role that may call Claude on Bedrock, `AWS_REGION` | No key. Uses `global.anthropic.claude-opus-5-5` unless `LLM_MODEL` is set |
 | `openai` | `OPENAI_API_KEY`, `LLM_MODEL` | |
 | `gemini` | `GEMINI_API_KEY`, `LLM_MODEL` | |
 | `claude-code` | Claude Code CLI, logged in | No key. For development on your own machine, not in Docker |
+
+We compared two small models through OpenRouter on 24 messages that the rules are unsure about (`npm run eval:llm -- <model> <model>`):
+
+| Model | Read right | Median time | Slowest | Per 1,000 calls |
+|---|---|---|---|---|
+| `anthropic/claude-haiku-5.5` | 23 of 24 | 1.3 s | 4.2 s | $0.16 |
+| `google/gemini-3.1-flash-lite` | 24 of 24 | 1.5 s | 5.1 s | $0.38 |
+
+One run each, so the difference in accuracy is within chance. If the LLM is slow (6 s), out of credit or down, the rules answer.
 
 ### Develop
 
@@ -99,6 +109,7 @@ The rules were written with the samples in view, so 100% says little about new c
 | M3 Agent: four languages, slot, address with pincode check, landmark, prepaid, confirmation, one reminder, polite close | Done |
 | M4 Write-back and timeline | Done |
 | M5 Console: live list, filters, conversation, takeover, metrics | Done |
+| Customer chat in the style of WhatsApp: ticks, typing, reply buttons in four languages, resending after a lost connection | Done |
 | M6 Safety: masking, no promises, STOP | Done |
 | G1 Eval harness and cost per rescue | Done |
 | G2 Settings per brand | Done, in `config/brands.json` |
@@ -107,11 +118,11 @@ The rules were written with the samples in view, so 100% says little about new c
 | Bonus: voice call for customers who do not reply | Not built |
 | Real WhatsApp sending | Not built, the web chat stands in |
 
-OpenAI, Gemini and Bedrock are written against their official SDKs but have not been run with a real key. The `claude` API provider has not either; the same prompt and schema were tested through `claude-code`.
+OpenRouter has been run with a real key. The direct OpenAI, Gemini and Bedrock providers are written against their official SDKs but have not been run with a real key. The `claude` API provider has not either; the same prompt and schema were tested through `claude-code`.
 
 ## AI usage log
 
 | Tool | Used for |
 |---|---|
 | Claude Code (Claude Opus 5.6) | Exploring the TMS sandbox, design, code, tests, harder eval sets and these documents, directed by the author |
-| Claude in the product | Reading customer messages the rules are unsure about. It never writes to customers. |
+| Claude in the product (optional) | Reading customer messages the rules are unsure about. It never writes to customers. |

@@ -2,18 +2,18 @@
  * Sliding-window limiter with priorities. The TMS allows 30 requests a minute per key,
  * and a customer's write-back must not wait behind a 40-page poll.
  */
-export type Priority = 'write' | 'interactive' | 'outreach' | 'poll';
-const ORDER: Priority[] = ['write', 'interactive', 'outreach', 'poll'];
+export type Priority = 'write' | 'interactive' | 'desk' | 'outreach' | 'poll';
+const ORDER: Priority[] = ['write', 'interactive', 'desk', 'outreach', 'poll'];
 /**
  * How full the window may be for each kind of request to still go out. Going first is not enough:
  * once a poll has used up the minute, a waiting customer waits too. So background work stops early.
  */
-const CEILING: Record<Priority, number> = { write: 1, interactive: 0.9, outreach: 0.6, poll: 0.6 };
+const CEILING: Record<Priority, number> = { write: 1, interactive: 0.9, desk: 0.75, outreach: 0.6, poll: 0.6 };
 
 export class RateLimiter {
   private sent: number[] = [];
   private pausedUntil = 0;
-  private queues: Record<Priority, (() => void)[]> = { write: [], interactive: [], outreach: [], poll: [] };
+  private queues: Record<Priority, (() => void)[]> = { write: [], interactive: [], desk: [], outreach: [], poll: [] };
   private timer: NodeJS.Timeout | null = null;
   private limit: number;
   private windowMs: number;

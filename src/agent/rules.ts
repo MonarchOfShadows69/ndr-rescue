@@ -41,7 +41,7 @@ const RTO_STRONG = either(
 /** "Not wanted", which can also be about a day: "kal nahi chahiye". */
 const RTO_WEAK = either(
   words(
-    "(?:don'?t|dont|do not|doesn'?t) (?:want|need|require)|not (?:needed|required|wanted)|(?:nah?in?|nhi) (?:chahiye|chaiye|chahie|lena|lunga|lungi|leni|mangta)|(?:mat|na) (?:bhejo|bhejna|lao|laana|aana)|zaroorat nah?in?|vendaa?m",
+    "(?:don'?t|dont|do not|doesn'?t) (?:want|need|require)|not (?:needed|required|wanted)|(?:nah?in?|nhi) (?:chahiye|chaiye|chahie|lena|lunga|lungi|leni|mangta)|(?:mat|na) (?:bhejo|bhejna|lao|laana|aana)|zaroorat nah?in?|vendaa?m|no (?:point|use|need)(?: in| of| to)? (?:send|deliver|bring)\\w*",
   ),
   words('नहीं (?:चाहिए|चाहिये|लेना|लेनी|लूँगा|लूंगा|लूंगी)|मत (?:भेजो|भेजिए|भेजना|लाना|लाओ|आना)|जरूरत नहीं'),
   /வேண்டாம்|தேவையில்லை|வேண்டியதில்லை|தேவை இல்லை/iu,
@@ -139,14 +139,16 @@ const NO = either(
     "no|nope|nah|not (?:correct|right|ok|okay|this|that|like that)|incorrect|wrong|galat|(?:sahi|theek|thik) nah?in?|nah?in?|nhi|mat|change(?: it)?|नहीं|ना|गलत|मत|illai|illa",
   ),
   stems('இல்லை|இல்ல|தவறு|வேண்டாம்'),
+  /👎|❌|🚫/u,
 );
 const YES = either(
   words(
     "yes+|yeah|yep|yup|ya|yea|sure|ok(?:ay|k|ie)?|okey|k|correct|right|confirm(?:ed)?|perfect|fine|done|great|good|absolutely|exactly|works|same|go ahead|please do|sounds good|haa?n+(?: ?ji)?|ha|ji(?: haa?n)?|jee|sahi|theek|thik|bilkul|pakka|kar do|kardo|kar dijiye|हाँ|हां|हा|जी|सही|ठीक|बिल्कुल|बिलकुल|पक्का|कर दो|कर दीजिए|ओके|aamaa?|seri|sari",
   ),
   stems('ஆம்|ஆமா|சரி|ஓகே|நிச்சயமாக|உறுதி'),
-  /👍|✅|👌|🙏/u,
+  /👍|✅|👌/u,
 );
+const GREETING = /^(?:hi+|hello+|hey+|hlo|helo|hii+|namaste|namaskar|vanakkam|good (?:morning|afternoon|evening)|नमस्ते|नमस्कार|हैलो|हेलो|வணக்கம்|ஹலோ)(?: (?:sir|madam|ji|there|dellivery))?[\s.!,]*(?:👋|🙏)?$/iu;
 const HEDGE = words("but|however|except|instead|unless|if|or|otherwise|lekin|par|magar|agar|warna|ya|लेकिन|पर|मगर|अगर|वरना|या|ஆனால்|இல்லையென்றால்|அல்லது");
 
 /** Reads one customer message with patterns only. Never calls anything, never throws. */
@@ -160,6 +162,8 @@ export function readWithRules(raw: string, ctx: RuleContext): Understanding {
   if (!text) return { ...blank, confident: false };
 
   if (STOP_WHOLE.test(text) || STOP_CAPS.test(text) || STOP_PHRASE.test(text)) return { ...blank, intents: ['opt_out'] };
+
+  if (GREETING.test(text)) return { ...blank, intents: ['greeting'] };
 
   const hasCue = ADDRESS_CUE.test(text);
   const readAddress = ctx.asked !== null || ctx.addressTopic || hasCue || /(?<!\d)[1-9]\d{5}(?!\d)/.test(text);
@@ -201,8 +205,9 @@ export function readWithRules(raw: string, ctx: RuleContext): Understanding {
   const saysNo = !noProblem && (NO.test(text) || /^n[.!]*$/i.test(text));
   const saysYes = noProblem || YES.test(text) || /^y[.!]*$/i.test(text);
   const wordCount = text.split(' ').length;
-  // "No, tomorrow is fine": the opening word decides.
-  const yesNo = saysNo && saysYes ? (startsWith(text, NO) || /nah?in?|नहीं|இல்லை|not /iu.test(text) ? 'no' : 'yes') : saysNo ? 'no' : saysYes ? 'yes' : null;
+  // "No, tomorrow is fine": the opening word decides. With neither word first we do not guess, and the question is asked again.
+  const both = startsWith(text, NO) || /nah?in?|नहीं|இல்லை|not /iu.test(text) ? 'no' : startsWith(text, YES) ? 'yes' : null;
+  const yesNo = saysNo && saysYes ? both : saysNo ? 'no' : saysYes ? 'yes' : null;
 
   const actionable = intents.filter((i) => ['rto', 'reattempt', 'prepaid', 'discount', 'human', 'already_delivered', 'wrong_person'].includes(i));
   const confident =

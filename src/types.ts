@@ -67,7 +67,8 @@ export type Intent =
   | 'ask_status'
   | 'ask_item'
   | 'ask_amount'
-  | 'ask_identity';
+  | 'ask_identity'
+  | 'greeting';
 
 /** What one customer message means. Built by rules, sometimes refined by an LLM. */
 export interface Understanding {

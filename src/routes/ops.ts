@@ -9,10 +9,11 @@ import { NotAllowed, type Conversations } from '../conversations.ts';
 import type { ConversationRow, Db, EventRow } from '../db.ts';
 import { metrics } from '../metrics.ts';
 import { dateProblem, openDates, istDate } from '../time.ts';
-import type { Action, NdrEvent } from '../types.ts';
+import type { Action, NdrEvent, Shipment } from '../types.ts';
 import { eventStream } from './stream.ts';
 
 const PAGE_SIZE = 50;
+const SHIPMENT_CACHE_MS = 20_000;
 const listQuery = z.object({
   source: z.enum(['pilot', 'demo', 'eval']).default('pilot'),
   status: z.enum(['queued', 'active', 'waiting_tms', 'resolved', 'closed', 'no_reply', 'opted_out', 'needs_human', '']).default(''),
@@ -82,16 +83,29 @@ export function opsRoutes(app: FastifyInstance, deps: { conversations: Conversat
     return {
       id: c.id, chatUrl: `/chat/${c.token}`, source: c.source, awb: c.awb, status: c.status, outcome: c.outcome, lang: c.lang,
       needsHuman: c.needs_human, humanActive: !!c.human_active, ndr, booked: state.booked, done: state.done,
-      messages: conversations.messages(c.id),
+      typing: conversations.chatState(c).typing, messages: conversations.messages(c.id),
       events: db.all<EventRow>('SELECT * FROM events WHERE conversation_id = ? ORDER BY id', c.id),
       brand: brandConfig(c.brand), openDates: [istDate(conversations.now()), ...openDates(conversations.now())],
     };
   });
 
-  /** Read live, because the desk or the courier may have changed the shipment. */
+  /**
+   * Read from the TMS, because the courier may have changed the shipment. Kept for a few seconds:
+   * clicking through the list must not use up the requests that customers are waiting for.
+   */
+  const shipments = new Map<string, { at: number; shipment: Promise<Shipment> }>();
   app.get<Id>('/conversations/:id/shipment', async (request) => {
     const c = conversations.get(request.params.id);
-    return conversations.tms(c.tenant_id).getShipment(c.awb);
+    const writes = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM writes WHERE conversation_id = ? AND status = 'done'`, c.id)!.n;
+    const key = `${c.id}:${writes}`;
+    for (const [k, v] of shipments) if (Date.now() - v.at > SHIPMENT_CACHE_MS) shipments.delete(k);
+    let hit = shipments.get(key);
+    if (!hit) {
+      hit = { at: Date.now(), shipment: conversations.tms(c.tenant_id).getShipment(c.awb, 'desk') };
+      hit.shipment.catch(() => shipments.delete(key));
+      shipments.set(key, hit);
+    }
+    return hit.shipment;
   });
 
   app.post<Id>('/conversations/:id/takeover', async (request) => (await conversations.takeOver(request.params.id, who(request)), { ok: true }));

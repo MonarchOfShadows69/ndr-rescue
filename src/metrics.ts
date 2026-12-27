@@ -7,6 +7,7 @@ const median = (xs: number[]) => {
   const mid = s.length >> 1;
   return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 };
+const percentile = (xs: number[], p: number) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * p))]! : null);
 const minutes = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 60_000;
 
 /**
@@ -26,6 +27,14 @@ export function metrics(db: Db, config: Config, source: string) {
     'SELECT COUNT(*) AS calls, COALESCE(SUM(ok = 0), 0) AS failed, SUM(cost_usd) AS usd FROM llm_calls WHERE conversation_id IN (SELECT id FROM conversations WHERE source = ?)',
     source,
   )!;
+  // From the customer's message to the agent's answer, TMS and LLM included. The last 500 messages.
+  const waits = db.all<{ asked: string; answered: string }>(
+    `SELECT asked, answered FROM (
+       SELECT c.at AS asked, (SELECT CASE a.author WHEN 'agent' THEN a.at END FROM messages a WHERE a.conversation_id = c.conversation_id AND a.id > c.id AND a.author != 'customer' ORDER BY a.id LIMIT 1) AS answered
+       FROM messages c JOIN conversations v ON v.id = c.conversation_id WHERE c.author = 'customer' AND v.source = ? ORDER BY c.id DESC LIMIT 500
+     ) WHERE answered IS NOT NULL`,
+    source,
+  ).map((w) => (Date.parse(w.answered) - Date.parse(w.asked)) / 1000);
   const sent = db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM messages WHERE author != 'customer' AND conversation_id IN (SELECT id FROM conversations WHERE source = ?)`, source)!.n;
   const costInr = (llm.usd ?? 0) * config.usdToInr + sent * config.messageCostInr;
   const count = (outcome: string) => contacted.filter((r) => r.outcome === outcome).length;
@@ -43,6 +52,8 @@ export function metrics(db: Db, config: Config, source: string) {
     needsHuman: rows.filter((r) => r.needs_human).length,
     medianMinutesToResolve: median(resolved.map((r) => minutes(r.contacted_at!, r.resolved_at!))),
     medianMinutesToContact: median(contacted.map((r) => minutes(r.attempted_at, r.contacted_at!))),
+    medianSecondsToAnswer: median(waits),
+    slowSecondsToAnswer: percentile(waits, 0.95),
     llmCalls: llm.calls,
     llmFailed: llm.failed,
     costInr,

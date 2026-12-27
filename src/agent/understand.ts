@@ -8,9 +8,9 @@ import { readWithRules } from './rules.ts';
 export interface LlmGate {
   provider: LlmProvider | null;
   timeoutMs: number;
-  /** False once today's budget is spent. */
-  hasBudget: () => boolean;
-  onCall: (call: { ok: boolean; ms: number; prompt: string; result?: LlmResult; error?: string }) => void;
+  /** False when the budget is spent or the provider keeps failing. */
+  available: () => boolean;
+  onCall: (call: { ok: boolean; ms: number; prompt: string; result?: LlmResult; error?: unknown }) => void;
 }
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -22,7 +22,9 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 export async function understand(text: string, state: AgentState, ndr: NdrEvent, now: Date, llm: LlmGate): Promise<Understanding> {
   const today = istDate(now);
   const rules = readWithRules(text, { today, lang: state.lang, asked: state.asked, addressTopic: state.addressTopic });
-  if (rules.confident || !llm.provider || !llm.hasBudget()) return rules;
+  if (rules.confident || !llm.provider || !llm.available()) return rules;
+  // Emoji and punctuation alone: nothing for an LLM to read.
+  if (!/\p{L}/u.test(text)) return rules;
 
   const masked = maskForLlm(text, ndr, state.asked !== null || Object.keys(rules.address).length > 0);
   if (masked === null || masked.length > 1000) return rules;
@@ -51,7 +53,7 @@ export async function understand(text: string, state: AgentState, ndr: NdrEvent,
       source: 'llm',
     };
   } catch (e) {
-    llm.onCall({ ok: false, ms: Date.now() - started, prompt, error: e instanceof Error ? e.name : 'error' });
+    llm.onCall({ ok: false, ms: Date.now() - started, prompt, error: e });
     return rules;
   }
 }

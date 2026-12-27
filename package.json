@@ -14,6 +14,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "eval": "node --env-file-if-exists=.env eval/run.ts",
+    "eval:llm": "node --env-file-if-exists=.env eval/llm.ts",
     "eval:live": "node --env-file-if-exists=.env eval/live.ts"
   },
   "dependencies": {

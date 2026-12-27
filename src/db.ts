@@ -27,7 +27,8 @@ CREATE INDEX IF NOT EXISTS conv_status ON conversations(source, status, attempte
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
   at TEXT NOT NULL, author TEXT NOT NULL,  -- customer | agent | human
-  text TEXT NOT NULL
+  text TEXT NOT NULL,
+  client_id TEXT                         -- made by the customer's browser, so a message sent twice is kept once
 );
 CREATE INDEX IF NOT EXISTS msg_conv ON messages(conversation_id, id);
 CREATE TABLE IF NOT EXISTS events (
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   ok INTEGER NOT NULL, ms INTEGER NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL,
   prompt TEXT NOT NULL                   -- masked, exactly as sent, so Legal can audit it
 );
+CREATE INDEX IF NOT EXISTS llm_conv ON llm_calls(conversation_id);
 `;
 
 type Value = string | number | null;
@@ -62,6 +64,9 @@ export class Db {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
     this.db.exec(SCHEMA);
+    // Databases from before this column existed.
+    if (!this.all<{ name: string }>('PRAGMA table_info(messages)').some((c) => c.name === 'client_id')) this.db.exec('ALTER TABLE messages ADD COLUMN client_id TEXT');
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS msg_client ON messages(conversation_id, client_id) WHERE client_id IS NOT NULL');
   }
   all<T>(sql: string, ...params: Value[]): T[] {
     return this.db.prepare(sql).all(...params) as T[];
@@ -92,7 +97,7 @@ export interface ConversationRow {
   outcome: string | null; needs_human: string | null; human_active: number;
   created_at: string; contacted_at: string | null; last_in_at: string | null; last_out_at: string | null; reminded_at: string | null; resolved_at: string | null;
 }
-export interface MessageRow { id: number; conversation_id: string; at: string; author: 'customer' | 'agent' | 'human'; text: string }
+export interface MessageRow { id: number; conversation_id: string; at: string; author: 'customer' | 'agent' | 'human'; text: string; client_id: string | null }
 export interface EventRow { id: number; conversation_id: string; at: string; kind: string; detail: string }
 export interface WriteRow {
   id: number; conversation_id: string; tenant_id: string; idempotency_key: string; type: string; action: string;

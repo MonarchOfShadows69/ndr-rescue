@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, dateTime, day, LANG_NAMES, REASON_NAMES, time, useLoad } from './api.ts';
+import { useEffect, useState, type FormEvent } from 'react';
+import { api, dateTime, day, LANG_NAMES, REASON_NAMES, useLoad } from './api.ts';
+import { Avatar, Composer, MessageList, type Message } from './Messages.tsx';
 import { statusLabel } from './Ops.tsx';
 
 interface Detail {
-  id: string; chatUrl: string; awb: string; status: string; outcome: string | null; lang: string; needsHuman: string | null; humanActive: boolean;
+  id: string; chatUrl: string; awb: string; status: string; outcome: string | null; lang: string; needsHuman: string | null; humanActive: boolean; typing: boolean;
   ndr: {
     brand: string; reason_code: string; courier_remark: string; attempt_no: number; attempted_at: string; cod_amount: number;
     customer: { name: string; phone: string }; address: { line1: string; city: string; pincode: string }; items: { name: string; qty: number }[];
@@ -24,21 +25,16 @@ const words = (code: string) => (code.charAt(0) + code.slice(1).toLowerCase().re
 export function Conversation({ id, version, onClose }: { id: string; version: number; onClose: () => void }) {
   const { data, error, reload } = useLoad<Detail>(`/api/ops/conversations/${id}`);
   const shipment = useLoad<Shipment>(`/api/ops/conversations/${id}/shipment`);
-  const [text, setText] = useState('');
+  const [showFacts, setShowFacts] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const log = useRef<HTMLDivElement>(null);
   useEffect(() => void (version && reload()), [version]);
   // Reading the shipment costs one of 30 requests a minute, so only when a write changed it.
   const writes = data?.events.filter((e) => e.kind === 'TMS_UPDATED').length ?? 0;
   useEffect(() => void (writes && shipment.reload()), [writes]);
-  useEffect(() => {
-    // Braces matter: newer browsers return a promise from scrollTo, and React would call it as a cleanup.
-    log.current?.scrollTo({ top: log.current.scrollHeight });
-  }, [data?.messages.length]);
 
   if (error && !data) return <section className="placeholder"><p className="error" role="alert">{error}</p><button onClick={onClose}>Back</button></section>;
-  if (!data) return <section className="placeholder">Loading</section>;
+  if (!data) return <section className="placeholder" role="status">Loading…</section>;
 
   async function run(path: string, body: unknown = {}) {
     setBusy(true);
@@ -56,14 +52,13 @@ export function Conversation({ id, version, onClose }: { id: string; version: nu
       void reload();
     }
   }
-  async function send(e: FormEvent) {
-    e.preventDefault();
-    if (text.trim() && (await run('messages', { text }))) setText('');
-  }
 
   const { ndr } = data;
   const s = shipment.data;
   const optedOut = data.status === 'opted_out';
+  const messages = data.messages.map((m): Message => ({
+    key: String(m.id), at: m.at, text: m.text, side: m.author === 'customer' ? 'in' : 'out', label: m.author === 'human' ? 'Desk' : m.author === 'agent' ? 'Agent' : undefined,
+  }));
   const timeline = [
     ...data.events.map((e) => ({ key: `a${e.id}`, at: e.at, from: 'Agent', title: words(e.kind), detail: e.detail })),
     ...(s?.timeline ?? []).map((e, i) => ({ key: `t${i}`, at: e.at, from: 'TMS', title: words(e.event), detail: e.detail })),
@@ -73,30 +68,26 @@ export function Conversation({ id, version, onClose }: { id: string; version: nu
     <>
       <section className="thread" aria-label="Conversation">
         <header>
-          <button className="quiet back" onClick={onClose}>Back</button>
-          <div><h2>{ndr.customer.name}</h2><p>{statusLabel(data)}, {LANG_NAMES[data.lang]}</p></div>
+          <button className="quiet back" onClick={onClose} aria-label="Back to the list">←</button>
+          <Avatar name={ndr.customer.name} />
+          <div><h2>{ndr.customer.name}</h2><p>{data.typing ? 'Agent is answering…' : `${statusLabel(data)}, ${LANG_NAMES[data.lang]}`}</p></div>
+          <button className="quiet details" onClick={() => setShowFacts(true)}>Details</button>
           <a href={data.chatUrl} target="_blank" rel="noreferrer">Customer view</a>
           {!optedOut && data.status !== 'queued' && (data.humanActive ? <button disabled={busy} onClick={() => run('release')}>Hand back to agent</button> : <button className="primary" disabled={busy} onClick={() => run('takeover')}>Take over</button>)}
         </header>
         {data.needsHuman && <p className="banner">{data.needsHuman}</p>}
-        <div className="log" ref={log}>
-          {data.messages.map((m) => (
-            <div key={m.id} className={`bubble ${m.author === 'customer' ? '' : 'mine'} ${m.author}`}>
-              {m.text}<time>{m.author === 'human' ? 'Desk, ' : m.author === 'agent' ? 'Agent, ' : ''}{time(m.at)}</time>
-            </div>
-          ))}
-          {data.status === 'queued' && <p className="empty">In the queue. <button className="link" disabled={busy} onClick={() => run('open')}>Contact now</button></p>}
-        </div>
+        <MessageList messages={messages}>
+          {data.status === 'queued' && <p className="chip">Not contacted yet. <button className="link" disabled={busy} onClick={() => run('open')}>Contact now</button></p>}
+        </MessageList>
         {problem && <p className="error" role="alert">{problem}</p>}
         {optedOut ? <p className="composer-note">This customer opted out. Nobody may message them.</p> : data.humanActive ? (
-          <form className="chat-form" onSubmit={send}>
-            <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Write as the desk" aria-label="Message" maxLength={2000} />
-            <button disabled={busy || !text.trim()}>Send</button>
-          </form>
+          <Composer onSend={(text) => run('messages', { text })} disabled={busy} placeholder="Write as the desk" />
         ) : <p className="composer-note">The agent is answering. Take over to write yourself.</p>}
       </section>
 
-      <aside className="facts" aria-label="Shipment">
+      {showFacts && <div className="scrim" onClick={() => setShowFacts(false)} />}
+      <aside className={`facts ${showFacts ? 'open' : ''}`} aria-label="Shipment">
+        <button className="quiet close" onClick={() => setShowFacts(false)}>Close</button>
         <h3>Shipment {data.awb}</h3>
         <dl>
           <dt>Order</dt><dd>{ndr.brand}: {ndr.items.map((i) => i.name).join(', ')}</dd>

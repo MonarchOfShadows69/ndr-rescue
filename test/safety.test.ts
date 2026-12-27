@@ -86,3 +86,15 @@ test('the console needs a login, and a forged cookie does not count', async () =
   const login = await t.app.inject({ method: 'POST', url: '/api/login', payload: { user: 'ops', password: 'secret' } });
   expect((await get(String(login.headers['set-cookie']).split(';')[0])).statusCode).toBe(200);
 });
+
+test('with the LLM down, a long refusal is not taken for a yes', async () => {
+  const down: LlmProvider = { name: 'down', model: 'x', read: () => Promise.reject(new Error('timeout')) };
+  const s = setup({ llm: down });
+  const { ndr, id, say } = await s.start({ reason_code: 'CUSTOMER_REFUSED' });
+  await say('I bought the same thing from a shop yesterday so there is no point in sending it now, sorry about that');
+  // It asks before anything goes back, and offers no delivery dates.
+  expect(s.conversations.chatState(s.conversations.get(id)).quickReplies.join()).not.toMatch(/December/);
+  expect(s.tms.writesFor(ndr.awb)).toHaveLength(0);
+  await say('yes');
+  expect(s.tms.writesFor(ndr.awb).map((w) => w.path)).toEqual(['rto']);
+});

@@ -30,6 +30,8 @@ export interface AgentState {
   booked: { date: string; slot: Slot } | null;
   /** Messages in a row that got us nowhere. */
   misses: number;
+  /** The question in our last message. Only decides which buttons the customer sees. */
+  question?: Reply['key'] | null;
 }
 
 export interface EngineContext {
@@ -384,7 +386,7 @@ function currentQuestion(state: AgentState, ctx: EngineContext): Reply[] {
 function answerQuestions(u: Understanding, ctx: EngineContext, state: AgentState): Reply[] {
   const { ndr } = ctx;
   const answers: Reply[] = [];
-  if (u.intents.includes('ask_identity')) answers.push(say('identity', { brand: ndr.brand }));
+  if (u.intents.includes('ask_identity') || u.intents.includes('greeting')) answers.push(say('identity', { brand: ndr.brand }));
   if (u.intents.includes('ask_item')) answers.push(say('item', { item: itemName(ndr), brand: ndr.brand }));
   if (u.intents.includes('ask_amount')) answers.push(say('amount', { amount: ndr.cod_amount, paidOnline: state.done.includes('prepaid') }));
   if (u.intents.includes('ask_status') && !state.booked) answers.push(say('status', { reason: ndr.reason_code }));
